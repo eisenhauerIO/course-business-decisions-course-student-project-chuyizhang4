@@ -1,1 +1,1 @@
-"""Auxiliary functions for the student project notebook."""
+"""Shared functions for the Ames home improvement study."""

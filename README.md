@@ -1,10 +1,44 @@
-[![Run Notebook](https://github.com/eisenhauerIO/projects-businss-decisions/actions/workflows/run-notebook.yml/badge.svg)](https://github.com/eisenhauerIO/projects-businss-decisions/actions/workflows/run-notebook.yml)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+# Which Home Improvements Pay Off?
 
-## Project Example
+Chuyi Zhang · ECON 481 · Business Decisions
 
-The notebook project.ipynb contains an example project by [Annica Gehlen](https://github.com/amageh) from the 2019 iteration of the [OSE data science](https://github.com/OpenSourceEconomics/ose-course-data-science) class at Bonn University. It replicates the results from the following paper:
+I use Ames home sales to predict prices for the [Kaggle House Prices competition](https://www.kaggle.com/competitions/house-prices-advanced-regression-techniques). I then ask whether a seller could expect to recover a hypothetical $6,000 deck installation cost. I compare similar homes and look at how the answer changes with the assumptions behind a $15,000 budget.
 
-* Lindo, J. M., Sanders, N. J., & Oreopoulos, P. (2010). [Ability, Gender, and Performance Standards: Evidence from Academic Probation](https://www.aeaweb.org/articles?id=10.1257/app.2.2.95). *American Economic Journal: Applied Economics*, 2(2), 95-117.
+Open [project.ipynb](project.ipynb) to read the analysis with saved results. Section 5 covers model selection and prediction. Sections 6–9 compare home improvements and explain my recommendation. The data show which features homes had at sale, so the estimated price gaps alone cannot establish the return from adding a feature.
 
-Lindo et al. (2010) examine the effects of academic probation on student outcomes using a regression discontinuity design. The analysis is based on data from a large Canadian university and evaluates whether academic probation is successful in improving the performance of low scoring students. Consistent with a model of performance standards, the authors find that being placed on probation in the first year of university induces some students to drop out of school while it improves the grades of students who continue their studies. In a more general sense, academic probation can offer insights into how agents respond to negative incentives and the threat of punishment in a real-world context.
+## Run the notebook
+
+From the project root, create the Conda environment once.
+
+```bash
+conda env create -f environment.yml
+conda activate ames481
+jupyter lab project.ipynb
+```
+
+If you already have the environment, start with the activation command. Choose the `ames481` Python environment and run the cells in order. The model searches and bootstrap calculations can take several minutes. Keep `auxiliary/` beside the notebook for the prediction, estimation, plotting and table functions.
+
+## Data and results
+
+The [Kaggle data](https://www.kaggle.com/competitions/house-prices-advanced-regression-techniques/data) in `data/` include `train.csv`, `test.csv`, `sample_submission.csv` and `data_description.txt`. Dean De Cock assembled the original Ames data.
+
+Running the notebook replaces three files in `files/`.
+
+| File | Contents |
+|---|---|
+| `submission.csv` | Predicted sale prices for 1,459 test homes in the original ID order |
+| `estimates.csv` | Price gaps for all five projects, with intervals where available |
+| `decisions.csv` | Budget choices under each set of assumptions |
+
+## Checks
+
+To run the same checks as [the GitHub workflow](.github/workflows/run-notebook.yml), use the active environment from the project root.
+
+```bash
+ruff check .
+ruff format --check .
+python -m pytest --nbmake --nbmake-timeout=900 project.ipynb
+python -m pytest -q tests
+```
+
+This project follows the [course repository template](https://github.com/eisenhauerIO/projects-student-template).

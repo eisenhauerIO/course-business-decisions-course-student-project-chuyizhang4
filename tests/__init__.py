@@ -1,1 +1,1 @@
-"""Test suite for student project."""
+"""Tests for the Ames home improvement study."""

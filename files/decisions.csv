@@ -1,0 +1,10 @@
+Rule change,Feasible,Bayes,Expected USD,Minimax,Max regret USD
+Base,2,Wait,0,Wait,4154
+With ATU bonus,2,Deck,1060,Deck,6000
+20% more,2,Wait,0,Wait,4154
+Lower trust,1,Wait,0,Wait,0
+No gate,7,Air,6819,Air,8000
+"No gate, 20% more",8,Air,6819,Air,8000
+Full trust,7,Deck + Air,71864,Deck + Air,14000
+"Full trust, 20% more",8,Fireplace + Air,75198,Deck + Air,14000
+Strict gate,1,Wait,0,Wait,0

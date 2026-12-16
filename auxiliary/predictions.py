@@ -1,377 +1,162 @@
-"""This module contains auxiliary functions for RD predictions used in the main notebook."""
+"""Prepare Ames features and estimate price differences across homes."""
 
 import numpy as np
 import pandas as pd
-import statsmodels as sm
-import statsmodels.regression.linear_model
-
-from auxiliary.tables import estimate_RDD_multiple_datasets
-
-
-def prepare_data(data):
-    """
-    Adds variables needed for analysis to data.
-    """
-    # Add constant to data to use in regressions later.
-    data.loc[:, "const"] = 1
-
-    # Add dummy for being above the cutoff in next GPA
-    data["nextGPA_above_cutoff"] = np.nan
-    data.loc[data.nextGPA >= 0, "nextGPA_above_cutoff"] = 1
-    data.loc[data.nextGPA < 0, "nextGPA_above_cutoff"] = 0
-
-    # Add dummy for cumulative GPA being above the cutoff
-    data["nextCGPA_above_cutoff"] = np.nan
-    data.loc[data.nextCGPA >= 0, "nextCGPA_above_cutoff"] = 1
-    data.loc[data.nextCGPA < 0, "nextCGPA_above_cutoff"] = 0
-
-    # Remove zeros from total credits for people whose next GPA is missing
-    data["total_credits_year2"] = data["totcredits_year2"]
-    data.loc[np.isnan(data.nextGPA), "total_credits_year2"] = np.nan
-    # Add variable for campus specific cutoff
-    data["cutoff"] = 1.5
-    data.loc[data.loc_campus3 == 1, "cutoff"] = 1.6
-
-    return data
+from scipy.spatial.distance import cdist
+from sklearn.base import clone
+from sklearn.compose import ColumnTransformer, make_column_selector
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
+from sklearn.model_selection import StratifiedKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
-def calculate_bin_frequency(data, bins):
-    """
-    Calculates the frequency of different bins in a dataframe.
-
-    Args:
-    ------
-        data(pd.DataFrame): Dataframe that contains the raw data.
-        bins(column): Name of column that contains the variable that should be assessed.
-
-    Returns:
-    ---------
-        bin_frequency(pd.DataFrame): Dataframe that contains the frequency of each bin in
-        data and and a constant.
-    """
-    bin_frequency = data[bins].value_counts().reset_index()
-    bin_frequency.columns = ["bins", "freq"]
-    bin_frequency = bin_frequency.sort_values(by=["bins"])
-    bin_frequency["const"] = 1
-
-    return bin_frequency
+def smd(x, d, w=None):
+    w = np.ones(len(d)) if w is None else w
+    a, b = x[d == 1], x[d == 0]
+    scale = np.sqrt((a.var(ddof=1) + b.var(ddof=1)) / 2)
+    delta = np.average(a, axis=0, weights=w[d == 1]) - np.average(
+        b, axis=0, weights=w[d == 0]
+    )
+    return pd.Series(delta, index=x.columns) / scale.replace(0, np.nan)
 
 
-def create_groups_dict(data, keys, columns):
-    """
-    Create a dictionary containing different subsets of a dataset.
-
-    Subsets are created using dummies.
-
-    Args:
-    ------
-        data(pd.DataFrame): Dataset that should be split into subsets.
-        keys(list): List of keys that should be used in the dataframe.
-        columns(list): List of dummy variables in dataset that are used for creating
-        subsets.
-
-    Returns:
-    ---------
-        groups_dict(dictionary)
-    """
-    groups_dict = {}
-
-    for i in range(len(keys)):
-        groups_dict[keys[i]] = data[data[columns[i]] == 1]
-
-    return groups_dict
+def housing_inputs(rows):
+    features = rows.drop(columns=["Id", "SalePrice"], errors="ignore").copy()
+    features["MSSubClass"] = features["MSSubClass"].astype(str)
+    return features
 
 
-def create_predictions(data, outcome, regressors, bandwidth):
-    steps = np.arange(-1.2, 1.25, 0.05)
-    predictions_df = pd.DataFrame([])
-    # Ensure there are no missings in the outcome variable.
-    data = data.dropna(subset=[outcome])
-    # Loop through bins or 'steps'.
-    for step in steps:
-        df = data[
-            (data.dist_from_cut >= (step - bandwidth))
-            & (data.dist_from_cut <= (step + bandwidth))
+def preprocessing(missing_level=False):
+    numeric = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
+    fill = (
+        SimpleImputer(strategy="constant", fill_value="Missing")
+        if missing_level
+        else SimpleImputer(strategy="most_frequent")
+    )
+    categories = make_pipeline(fill, OneHotEncoder(handle_unknown="ignore"))
+    return ColumnTransformer(
+        [
+            ("number", numeric, make_column_selector(dtype_include=np.number)),
+            ("category", categories, make_column_selector(dtype_exclude=np.number)),
         ]
-        # Run regression for with all values in the range specified above.
-        model = sm.regression.linear_model.OLS(
-            df[outcome], df[regressors], hasconst=True
-        )
-        result = model.fit(cov_type="cluster", cov_kwds={"groups": df["clustervar"]})
-
-        # Fill in row for each step in the prediction datframe.
-        predictions_df.loc[step, "dist_from_cut"] = step
-        if step < 0:
-            predictions_df.loc[step, "gpalscutoff"] = 1
-        else:
-            predictions_df.loc[step, "gpalscutoff"] = 0
-
-        predictions_df.loc[step, "gpaXgpalscutoff"] = (
-            (predictions_df.loc[step, "dist_from_cut"])
-            * predictions_df.loc[step, "gpalscutoff"]
-        )
-        predictions_df.loc[step, "gpaXgpagrcutoff"] = (
-            predictions_df.loc[step, "dist_from_cut"]
-        ) * (1 - predictions_df.loc[step, "gpalscutoff"])
-        predictions_df.loc[step, "const"] = 1
-
-        # Make prediction for each step based on regression of each step and
-        # save value in the prediction dataframe.
-        predictions_df.loc[step, "prediction"] = result.predict(
-            exog=[
-                [
-                    predictions_df.loc[step, "const"],
-                    predictions_df.loc[step, "gpalscutoff"],
-                    predictions_df.loc[step, "gpaXgpalscutoff"],
-                    predictions_df.loc[step, "gpaXgpagrcutoff"],
-                ]
-            ]
-        )
-
-    predictions_df.round(4)
-
-    return predictions_df
+    )
 
 
-def create_bin_frequency_predictions(data, steps, bandwidth):
-    """"""
-    predictions_df = pd.DataFrame([])
-    # Loop through bins or 'steps'.
-    for step in steps:
-        df = data[(data.bins >= (step - bandwidth)) & (data.bins <= (step + bandwidth))]
-        # Run regression for with all values in the range specified above.
-        model = sm.regression.linear_model.OLS(
-            df["freq"], df[["const", "bins"]], hasconst=True
-        )
-        result = model.fit()
-
-        # Fill in row for each step in the prediction datframe.
-        predictions_df.loc[step, "bins"] = step
-        predictions_df.loc[step, "const"] = 1
-        predictions_df.loc[step, "prediction"] = result.predict(
-            exog=[
-                [
-                    predictions_df.loc[step, "const"],
-                    predictions_df.loc[step, "bins"],
-                ]
-            ]
-        )
-
-    predictions_df.round(4)
-
-    return predictions_df
+def ols(y, d, x=None):
+    z = np.column_stack([np.ones(len(y)), d] + ([] if x is None else [x]))
+    inv = np.linalg.pinv(z)
+    coef = inv @ y
+    residual = y - z @ coef
+    se = np.linalg.norm(inv[1] * residual) * np.sqrt(
+        len(y) / (len(y) - np.linalg.matrix_rank(z))
+    )
+    return coef[1], se
 
 
-def create_fig3_predictions(groups_dict, regressors, bandwidth):
-    """
-    Compute predicted outcomes for figure 3.
-    """
-
-    predictions_groups_dict = {}
-    # Loop through groups:
-    for group in groups_dict:
-        steps = np.arange(-1.2, 1.25, 0.05)
-        predictions_df = pd.DataFrame([])
-
-        # Loop through bins or 'steps'.
-        for step in steps:
-            # Select dataframe from the dictionary.
-            df = groups_dict[group][
-                (groups_dict[group].dist_from_cut >= (step - bandwidth))
-                & (groups_dict[group].dist_from_cut <= (step + bandwidth))
-            ]
-            # Run regression for with all values in the range specified above.
-            model = sm.regression.linear_model.OLS(
-                df["left_school"], df[regressors], hasconst=True
-            )
-            result = model.fit(
-                cov_type="cluster", cov_kwds={"groups": df["clustervar"]}
-            )
-
-            # Fill in row for each step in the prediction datframe.
-            predictions_df.loc[step, "dist_from_cut"] = step
-            if step < 0:
-                predictions_df.loc[step, "gpalscutoff"] = 1
-            else:
-                predictions_df.loc[step, "gpalscutoff"] = 0
-
-            predictions_df.loc[step, "gpaXgpalscutoff"] = (
-                (predictions_df.loc[step, "dist_from_cut"])
-                * predictions_df.loc[step, "gpalscutoff"]
-            )
-
-            predictions_df.loc[step, "gpaXgpagrcutoff"] = (
-                predictions_df.loc[step, "dist_from_cut"]
-            ) * (1 - predictions_df.loc[step, "gpalscutoff"])
-            predictions_df.loc[step, "const"] = 1
-
-            # Make prediction for each step based on regression of each step
-            # and save value in the prediction dataframe.
-            predictions_df.loc[step, "prediction"] = result.predict(
-                exog=[
-                    [
-                        predictions_df.loc[step, "const"],
-                        predictions_df.loc[step, "gpalscutoff"],
-                        predictions_df.loc[step, "gpaXgpalscutoff"],
-                        predictions_df.loc[step, "gpaXgpagrcutoff"],
-                    ]
-                ]
-            )
-
-            predictions_df = predictions_df.round(4)
-
-        # Save the predictions for all groups in a dictionary.
-        predictions_groups_dict[group] = predictions_df
-
-    return predictions_groups_dict
+def within_strata(df, keys, outcome="SalePrice"):
+    cells = (
+        df.groupby(keys + ["D"])[outcome].agg(["size", "mean"]).unstack("D").dropna()
+    )
+    gap = np.average(cells["mean"][1] - cells["mean"][0], weights=cells["size"][1])
+    return gap, df.merge(cells.index.to_frame(index=False), on=keys, how="inner")
 
 
-def bootstrap_predictions(n, data, outcome, regressors, bandwidth):
-    """
-    Compute predicted outcome from bootstrap with replacement.
-    """
-    bootstrap_pred = pd.DataFrame({})
-    for i in range(0, n):
-        bootstrap = data.sample(n=len(data), replace=True)
-        pred = create_predictions(
-            data=bootstrap, outcome=outcome, regressors=regressors, bandwidth=bandwidth
-        )
-        bootstrap_pred["pred_" + str(i)] = pred.prediction
-        i = +1
-    return bootstrap_pred
+def raw_gap(df):
+    return df.loc[df.D == 1, "SalePrice"].mean() - df.loc[df.D == 0, "SalePrice"].mean()
 
 
-def get_confidence_interval(data, lbound, ubound, index_var):
-    """
-    Compute confidence interval from data of bootstrapped predictions.
-    """
-    confidence_interval = pd.DataFrame({})
-    for i in data.index:
-        confidence_interval.loc[i, "lower_bound"] = np.percentile(
-            data.loc[i, :], lbound
-        )
-        confidence_interval.loc[i, "upper_bound"] = np.percentile(
-            data.loc[i, :], ubound
-        )
-
-    confidence_interval[index_var] = confidence_interval.index
-
-    return confidence_interval
+def neighbor(x, d, y, metric):
+    z = StandardScaler().fit_transform(x)
+    options = {}
+    if metric == "mahalanobis":
+        options["VI"] = np.linalg.pinv(np.cov(z, rowvar=False), hermitian=True)
+    distance = cdist(z[d == 1], z[d == 0], metric=metric, **options)
+    picked = distance.argmin(axis=1)
+    w = np.ones(len(d))
+    counts = np.bincount(picked, minlength=(d == 0).sum())
+    w[d == 0] = counts
+    return (y[d == 1] - y[d == 0][picked]).mean(), counts, smd(x, d, w).abs()
 
 
-def bandwidth_sensitivity_summary(
-    data, outcome, groups_dict_keys, groups_dict_columns, regressors
-):
-    """
-    Creates table that summarizes the results for the analysis of bandwidth sensitivity.
-    """
-    # from auxiliary.auxiliary_tables import estimate_RDD_multiple_datasets
-
-    bandwidths = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2]
-    arrays = [
-        np.array(
-            [
-                0.1,
-                0.1,
-                0.2,
-                0.2,
-                0.3,
-                0.3,
-                0.4,
-                0.4,
-                0.5,
-                0.5,
-                0.6,
-                0.6,
-                0.7,
-                0.7,
-                0.8,
-                0.8,
-                0.9,
-                0.9,
-                1,
-                1,
-                1.1,
-                1.1,
-                1.2,
-                1.2,
-            ]
-        ),
-        np.array(["probation", "p-value"] * 12),
-    ]
-
-    summary = pd.DataFrame(index=arrays, columns=groups_dict_keys)
-
-    for val in bandwidths:
-        sample = data[abs(data["dist_from_cut"]) < val]
-        groups_dict = create_groups_dict(sample, groups_dict_keys, groups_dict_columns)
-        table = estimate_RDD_multiple_datasets(
-            groups_dict, groups_dict_keys, outcome, regressors
-        )
-        summary.loc[(val, "probation"), :] = table["GPA below cutoff (1)"]
-        summary.loc[(val, "p-value"), :] = table["P-Value (1)"]
-
-        for i in summary.columns:
-            if not (summary.loc[(val, "p-value"), i] < 0.1):
-                summary.loc[(val, "p-value"), i] = "."
-                summary.loc[(val, "probation"), i] = "x"
-
-    return summary
+def logit(x, d):
+    return LogisticRegression(C=1, max_iter=1500, tol=1e-7).fit(x, d)
 
 
-def trim_data(groups_dict, trim_perc, case1, case2):
-    """Create trimmed data for upper and lower bound analysis.
+def ipw(y, d, e):
+    odds = e / (1 - e)
+    ate = np.mean(d * y / e - (1 - d) * y / (1 - e))
+    att = y[d == 1].mean() - np.average(y[d == 0], weights=odds[d == 0])
+    return ate, att
 
-    Trim the top and bottom percent of students from control or treatment group.
-    This can be used for the upper bound and lower bound.
 
-    * For lower bound use `case1 = True` and `case2 = False`
-    * For upper bound use `case1 = False` and `case2 = True`.
+def ess(w):
+    return w.sum() ** 2 / (w @ w)
 
-    Args:
-    --------
-        groups_dict(dictionary): Dictionary that holds all datasets that should be trimmed.
-        trim_perc(pd.Series/pd.DataFrame): Series oder dataframe that for each dataset in
-        groups dict specifies how much should be trimmed.
-        case1(True or False): Specifies whether lower or upper bound should be trimmed in
-        the case where the the trimamount is positive and the control group is trimmed.
-        case2(True or False): Specifies whether lower or upper bound should be trimmed in
-        the case where the the trimamount is negative and the treatment group is trimmed.
 
-    Returns:
-    ---------
-        trimmed_dict(dictionary): Dictionary holding the trimmed datasets.
-    """
+def bootstrap_ipw(z, d, y, seed, B=399):
+    rng = np.random.default_rng(seed)
+    out = []
+    for b in range(B):
+        idx = rng.integers(0, len(d), size=len(d))
+        x = StandardScaler().fit_transform(z[idx])
+        score = logit(x, d[idx]).predict_proba(x)[:, 1]
+        out.append(ipw(y[idx], d[idx], score))
+    return np.array(out)
 
-    trimmed_dict = {}
-    for key in groups_dict.keys():
-        # Create data to be trimmed
-        data = groups_dict[key].copy()
-        control = data[data.dist_from_cut >= 0].copy()
-        treat = data[data.dist_from_cut < 0].copy()
 
-        trimamount = float(trim_perc[key])
+def score_summary(score):
+    return np.mean(score), np.std(score, ddof=1) / np.sqrt(len(score))
 
-        # Trim control group
-        if trimamount > 0:
-            n = round(len(control[control.left_school == 1]) * trimamount)
-            control.sort_values("nextGPA", inplace=True, ascending=case1)
-            trimmed_students = control.iloc[0:n]
-            trimmed_students_ids = list(trimmed_students.identifier)
-            trimmed_control = control[~control.identifier.isin(trimmed_students_ids)]
-            df = pd.concat([trimmed_control, treat], axis=0)
 
-        # If the trim amount is negative, we need to trim the treatment instead
-        # of the control group.
-        elif trimamount < 0:
-            trimamount = abs(trimamount)
-            n = round(len(treat[treat.left_school == 1]) * trimamount)
-            treat.sort_values("nextGPA", inplace=True, ascending=case2)
-            trimmed_students = treat.iloc[0:n]
-            trimmed_students_ids = list(trimmed_students.identifier)
-            trimmed_treat = treat[~treat.identifier.isin(trimmed_students_ids)]
-            df = pd.concat([trimmed_treat, control], axis=0)
+def augment(x, d, y):
+    e, m0, m1 = np.zeros((3, len(y)))
+    splits = StratifiedKFold(5, shuffle=True, random_state=481)
+    for fit, check in splits.split(x, d):
+        scale = StandardScaler().fit(x.iloc[fit])
+        a, b = scale.transform(x.iloc[fit]), scale.transform(x.iloc[check])
+        e[check] = logit(a, d[fit]).predict_proba(b)[:, 1]
+        for group, pred in enumerate([m0, m1]):
+            use = d[fit] == group
+            model = Ridge(alpha=30).fit(a[use], y[fit][use])
+            pred[check] = model.predict(b)
+    p = e.clip(0.025, 0.975)
+    score = m1 - m0 + d * (y - m1) / p - (1 - d) * (y - m0) / (1 - p)
+    numer = (1 - d) * (m1 - y) + d * (1 - p) / p * (y - m1)
+    atu = numer.sum() / (1 - d).sum()
+    influence = (numer - (1 - d) * atu) / (1 - d).mean()
+    return (
+        score_summary(score),
+        (atu, score_summary(influence)[1]),
+        int((p != e).sum()),
+        (m1 - m0).mean(),
+    )
 
-        trimmed_dict[key] = df
 
-    return trimmed_dict
+def partial(x, d, y, learner):
+    py, pd_hat = np.zeros((2, len(y)))
+    for fit, check in StratifiedKFold(5, shuffle=True, random_state=481).split(x, d):
+        for target, dest in [(y, py), (d, pd_hat)]:
+            model = make_pipeline(StandardScaler(), clone(learner))
+            dest[check] = model.fit(x.iloc[fit], target[fit]).predict(x.iloc[check])
+    v, r = d - pd_hat, y - py
+    theta = v @ r / (v @ v)
+    infl = v * (r - theta * v) / np.mean(v * v)
+    return (
+        theta,
+        score_summary(infl)[1],
+        np.sqrt(np.mean(r * r)),
+        np.sqrt(np.mean(v * v)),
+    )
+
+
+def adjusted_difference(df, include_quality):
+    covariates = ["D", "YearBuilt", "Neighborhood"]
+    if include_quality:
+        covariates.append("OverallQual")
+    design = pd.get_dummies(
+        df[covariates], columns=["Neighborhood"], drop_first=True, dtype=float
+    )
+    fit = LinearRegression().fit(design, df["SalePrice"])
+    return fit.coef_[design.columns.get_loc("D")]

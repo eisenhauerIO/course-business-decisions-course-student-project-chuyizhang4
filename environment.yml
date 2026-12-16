@@ -1,20 +1,17 @@
-name: projects-student-template
+name: ames481
 channels:
   - conda-forge
-  - defaults
 dependencies:
-  # Core scientific packages (pinned to major.minor)
-  - python>=3.11,<3.14
-  - numpy>=2.0
-  - pandas>=2.0
-  - matplotlib>=3.9
-  - seaborn>=0.13
-  - scipy>=1.14
-  - statsmodels>=0.14
+  - python=3.12
+  - numpy=2.3
+  - scipy=1.17
+  - pandas=3.1
+  - scikit-learn=1.8
+  - matplotlib=3.10
   # Development tools
   - jupyterlab
   - ipykernel
-  - nbconvert
+  - nbformat
   - pytest
   - ruff
   - pre-commit

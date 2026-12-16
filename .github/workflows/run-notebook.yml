@@ -10,6 +10,7 @@ on:
 jobs:
   run-notebook:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -29,4 +30,9 @@ jobs:
       - name: Run notebook
         shell: micromamba-shell {0}
         run: |
-          pytest --nbmake project.ipynb
+          pytest --nbmake --nbmake-timeout=900 project.ipynb
+
+      - name: Check samples, estimates, decisions and predictions
+        shell: micromamba-shell {0}
+        run: |
+          pytest -q tests
